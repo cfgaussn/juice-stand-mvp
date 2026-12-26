@@ -24,7 +24,8 @@ flowchart LR
 | Weather & POS Ingest | Real Bogotá history (365 days) | `-24.78%` cup drop on rainy days (`>= 5mm`) vs dry (`< 1mm`) |
 | Demand Forecast | `weather_ridge` (8-fold walk-forward) | `23.14%` MAPE (`-29.95%` vs lag-7 `33.04%`), `78.57%` OOF `[P10, P90]` coverage, `739.83` P50 cups / `COP 7,356,745` |
 | Perishable Inventory | Shelf-life Newsvendor POs | `24` POs (`COP 2,344,935.50`, `31.87%` of rev); e.g. spinach `CR = 0.9309` split into 4 two-day cycles |
-| 12-Week Cashflow | Scenarios (opening `COP 4.0M`) | Weekly breakeven `COP 1.76M`; W12 ending cash: `COP 33.39M` (downside) / `COP 51.59M` (base) / `COP 65.90M` (upside) |
+| Daily FEFO Simulation | Monte Carlo (`n=500`, CRN) | Newsvendor `99.57%` fill / `COP 287,627` mismatch vs Naive P50 `97.32%` / `COP 665,363` (**`COP 377,736`** weekly net savings) |
+| 12-Week Cashflow (v2) | Demand COGS + Variable Waste | Opening `COP 4.0M`, breakeven `COP 1.76M`; W12 ending cash: `COP 37.93M` (downside) / `COP 51.59M` (base) / `COP 61.74M` (upside) |
 | Grounded Local LLM | Live `qwen2.5-coder:7b` | `100%` numeric grounding (`PASS`, ~6.2s), SHA-256 chained in `logs/audit.sqlite` |
 | Governance & BI | HITL + Offline HTML Dashboard | `24` pending POs verified via `po_payload_sha256`; 4 inline SVG charts, zero external CDN dependencies |
 

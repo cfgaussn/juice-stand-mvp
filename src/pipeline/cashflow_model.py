@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,11 @@ import duckdb
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.pipeline.simulate_fefo import run_fefo_simulation
+
 DEFAULT_ASSUMPTIONS_PATH = REPO_ROOT / "config" / "assumptions.yaml"
 DEFAULT_DUCKDB_PATH = REPO_ROOT / os.getenv(
     "DUCKDB_PATH", "data/processed/juice_stand.duckdb"
@@ -127,7 +133,23 @@ def load_cashflow_inputs(
             [fcst_id],
         ).fetchone()
         inv_row = conn.execute(
-            "SELECT ROUND(SUM(estimated_cost), 2) FROM silver.fct_planned_po WHERE run_id = ?",
+            """
+            SELECT
+                ROUND(SUM(po.estimated_cost), 2),
+                ROUND(
+                    SUM(
+                        CASE
+                            WHEN i.shelf_life_days < 30
+                            THEN GREATEST(0.0, po.suggested_buy_kg - po.required_kg) * i.unit_cost
+                            ELSE 0.0
+                        END
+                    ),
+                    2
+                )
+            FROM silver.fct_planned_po AS po
+            JOIN silver.dim_ingredients AS i ON po.ingredient_id = i.ingredient_id
+            WHERE po.run_id = ?
+            """,
             [inv_id],
         ).fetchone()
         hist_row = conn.execute(
@@ -150,15 +172,50 @@ def load_cashflow_inputs(
     if hist_row is None or int(hist_row[0]) == 0 or hist_row[1] is None or float(hist_row[1]) <= 0:
         raise ValueError("silver.fct_sales_daily has no valid historical sales")
 
+    total_po_spend = float(inv_row[0])
+    var_waste_cogs = round(float(inv_row[1] or 0.0), 2)
+    demand_driven_cogs = round(total_po_spend - var_waste_cogs, 2)
+    if (
+        var_waste_cogs < 0.0
+        or demand_driven_cogs < 0.0
+        or abs((demand_driven_cogs + var_waste_cogs) - total_po_spend) > 0.05
+    ):
+        raise ValueError(
+            f"PO COGS decomposition conservation failed: total={total_po_spend}, "
+            f"demand={demand_driven_cogs}, waste={var_waste_cogs}"
+        )
+
     return {
         "forecast_run_id": fcst_id,
         "inventory_run_id": inv_id,
         "week_1_start": _to_date(fcst_row[0]),
         "week1_forecast_p50_revenue": float(fcst_row[1]),
-        "week1_planned_po_spend": float(inv_row[0]),
+        "week1_planned_po_spend": total_po_spend,
+        "week1_demand_driven_cogs": demand_driven_cogs,
+        "week1_variable_waste_cogs": var_waste_cogs,
         "trailing_days_used": int(hist_row[0]),
         "trailing_weekly_revenue": float(hist_row[1]),
     }
+
+
+def decompose_scenario_cogs(
+    demand_driven_cogs: float,
+    variable_waste_cogs: float,
+    demand_multiplier: float,
+    waste_multiplier: float,
+) -> float:
+    """Scale demand-driven COGS by demand_multiplier and perishable waste buffer by waste_multiplier."""
+    if demand_driven_cogs < 0.0 or variable_waste_cogs < 0.0:
+        raise ValueError(
+            f"COGS components must be >= 0: demand={demand_driven_cogs}, waste={variable_waste_cogs}"
+        )
+    if demand_multiplier <= 0.0 or waste_multiplier <= 0.0:
+        raise ValueError(
+            f"Scenario multipliers must be > 0: demand={demand_multiplier}, waste={waste_multiplier}"
+        )
+    return round(
+        demand_driven_cogs * demand_multiplier + variable_waste_cogs * waste_multiplier, 2
+    )
 
 
 def project_scenario_cashflow(
@@ -463,12 +520,22 @@ def run_cashflow_model(
 
     week_starts = [inputs["week_1_start"] + timedelta(weeks=w) for w in range(weeks)]
     eff_cogs_ratio = inputs["week1_planned_po_spend"] / inputs["week1_forecast_p50_revenue"]
+    demand_cogs_ratio = inputs["week1_demand_driven_cogs"] / inputs["week1_forecast_p50_revenue"]
+    waste_cogs_ratio = inputs["week1_variable_waste_cogs"] / inputs["week1_forecast_p50_revenue"]
+
     base_inflows = [inputs["week1_forecast_p50_revenue"]] + [
         inputs["trailing_weekly_revenue"]
     ] * (weeks - 1)
-    base_cogs = [inputs["week1_planned_po_spend"]] + [
-        inputs["trailing_weekly_revenue"] * eff_cogs_ratio
+    base_demand_cogs = [inputs["week1_demand_driven_cogs"]] + [
+        inputs["trailing_weekly_revenue"] * demand_cogs_ratio
     ] * (weeks - 1)
+    base_waste_cogs = [inputs["week1_variable_waste_cogs"]] + [
+        inputs["trailing_weekly_revenue"] * waste_cogs_ratio
+    ] * (weeks - 1)
+    base_cogs = [
+        decompose_scenario_cogs(d_c, w_c, 1.0, 1.0)
+        for d_c, w_c in zip(base_demand_cogs, base_waste_cogs, strict=True)
+    ]
     base_opex = [fin["base_weekly_opex"]] * weeks
 
     all_records: list[dict[str, Any]] = []
@@ -479,7 +546,10 @@ def run_cashflow_model(
             opening_cash=fin["opening_cash_cop"],
             weekly_inflows=[v * mult["demand_multiplier"] for v in base_inflows],
             weekly_cogs=[
-                v * mult["demand_multiplier"] * mult["waste_multiplier"] for v in base_cogs
+                decompose_scenario_cogs(
+                    d_c, w_c, mult["demand_multiplier"], mult["waste_multiplier"]
+                )
+                for d_c, w_c in zip(base_demand_cogs, base_waste_cogs, strict=True)
             ],
             weekly_opex=[v * mult["opex_multiplier"] for v in base_opex],
             week_starts=week_starts,
@@ -488,6 +558,21 @@ def run_cashflow_model(
         )
         all_records.extend(sc_recs)
         summaries.append(compute_liquidity_summary(sc_recs))
+
+    fefo_diag = run_fefo_simulation(
+        duckdb_path=duckdb_path,
+        forecast_run_id=inputs["forecast_run_id"],
+        inventory_run_id=inputs["inventory_run_id"],
+        n_sims=200,
+        seed=42,
+        write_reports=False,
+    )
+    fefo_spoil_cop = fefo_diag["portfolio"]["newsvendor"]["mc_expected_spoilage_cop"]
+    spoil_share_pct = (
+        round(100.0 * fefo_spoil_cop / inputs["week1_variable_waste_cogs"], 2)
+        if inputs["week1_variable_waste_cogs"] > 0
+        else 0.0
+    )
 
     stress_table = compute_stress_table(
         fin["opening_cash_cop"], base_inflows, base_cogs, base_opex, week_starts
@@ -500,6 +585,8 @@ def run_cashflow_model(
         "finance": fin,
         "inputs": inputs,
         "effective_cogs_ratio": round(eff_cogs_ratio, 4),
+        "fefo_mc_expected_spoilage_cop": fefo_spoil_cop,
+        "spoilage_share_of_buffer_pct": spoil_share_pct,
         "rows_processed": rows_written,
         "payload_sha256": payload_sha256,
         "summaries": summaries,
@@ -531,6 +618,13 @@ def main() -> None:
         f"payload_sha256={res['payload_sha256']}"
     )
     print(f"Payment Mix (sum=1.0, T+0/T+1): {res['finance']['payment_mix']}")
+    print(
+        f"Cost & Spoilage Decomposition (W1): demand_driven_cogs=COP "
+        f"{res['inputs']['week1_demand_driven_cogs']:,.2f} | variable_waste_buffer=COP "
+        f"{res['inputs']['week1_variable_waste_cogs']:,.2f} | fefo_mc_expected_spoilage=COP "
+        f"{res['fefo_mc_expected_spoilage_cop']:,.2f} "
+        f"({res['spoilage_share_of_buffer_pct']:.2f}% of buffer)"
+    )
     print("Scenario Liquidity Summary:")
     print(
         "scenario | ending_cash_w12 | total_inflow | total_cogs | total_opex | "

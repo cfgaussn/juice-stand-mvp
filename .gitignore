@@ -15,4 +15,6 @@ reports/memos/*.md
 reports/dashboard.html
 reports/benchmarks/*.md
 reports/benchmarks/*.json
+reports/simulations/*.md
+reports/simulations/*.json
 !.gitkeep
