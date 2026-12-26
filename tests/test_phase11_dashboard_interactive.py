@@ -264,3 +264,87 @@ def test_interactive_dashboard_handles_approved_pos_optional_benchmark_and_xss(
     assert html_b.count("</script>") == 1
     assert "<script>alert(1)" not in html_b
     assert "&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;" in html_b
+
+
+def test_approved_batch_displays_real_po_hash_not_empty_array_hash(tmp_path: Path) -> None:
+    """ADV-5: Approved batch shows real locked PO SHA-256 and batch spend, never empty-array hash."""
+    paths = _tmp_paths(tmp_path)
+    _write_weather_fixture(paths["weather_cache_path"])
+    run_res = run_all(**paths, offline=True, mock_llm=True)
+    draft_id = run_res["artifacts"]["memo_agent"]["draft_id"]
+    locked_sha = run_res["artifacts"]["memo_agent"]["po_payload_sha256"]
+
+    apply_hitl_decision(
+        duckdb_path=paths["duckdb_path"],
+        audit_db_path=paths["audit_db_path"],
+        draft_id=draft_id,
+        decision="approve",
+        reviewer="reyfen",
+    )
+
+    dash_res = build_dashboard(
+        duckdb_path=paths["duckdb_path"],
+        audit_db_path=paths["audit_db_path"],
+        output_path=paths["dashboard_path"],
+        benchmark_dir=tmp_path / "no_bench",
+    )
+    html_text = paths["dashboard_path"].read_text(encoding="utf-8")
+
+    assert dash_res["pending_po_count"] == 0
+    assert dash_res["po_batch_count"] == 24
+    assert "4f53cda18c2b" not in html_text
+    assert locked_sha[:12] in html_text
+    assert "COP 0.00" not in html_text
+
+
+def test_visual_polish_memo_wrap_scroll_hide_and_spanish_disambiguation(tmp_path: Path) -> None:
+    """ADV-6: Full-width memo wrap, scroll-hide tooltip, and ES VÁLIDO/und disambiguation."""
+    paths = _tmp_paths(tmp_path)
+    _write_weather_fixture(paths["weather_cache_path"])
+    run_all(**paths, offline=True, mock_llm=True)
+
+    bench_dir = tmp_path / "bench"
+    bench_dir.mkdir()
+    (bench_dir / "model_benchmark_2026-12-20.json").write_text(
+        json.dumps(
+            {
+                "prompt_version": "v2.0",
+                "recommended_model": "qwen2.5-coder:14b",
+                "results": [
+                    {
+                        "model": "qwen2.5-coder:7b",
+                        "status": "PASS",
+                        "latency_ms": 9809,
+                        "scores": {"total_score": 76},
+                    },
+                    {
+                        "model": "qwen2.5-coder:14b",
+                        "status": "PASS",
+                        "latency_ms": 50350,
+                        "scores": {"total_score": 100},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    build_dashboard(
+        duckdb_path=paths["duckdb_path"],
+        audit_db_path=paths["audit_db_path"],
+        output_path=paths["dashboard_path"],
+        benchmark_dir=bench_dir,
+    )
+    html_text = paths["dashboard_path"].read_text(encoding="utf-8")
+
+    assert "overflow-wrap: anywhere" in html_text or "overflow-wrap:anywhere" in html_text
+    assert "grid-column: 1 / -1" in html_text or "grid-column:1 / -1" in html_text
+    assert 'addEventListener("scroll"' in html_text or "addEventListener('scroll'" in html_text
+    assert DASHBOARD_I18N["es"]["status_PASS"] == "VÁLIDO"
+    assert "VÁLIDO" in html_text
+    assert ">und<" in html_text
+    assert set(DASHBOARD_I18N["es"].keys()) == set(DASHBOARD_I18N["en"].keys())
+    assert html_text.count("<script>") == 1
+    assert html_text.count("</script>") == 1
+    assert "innerHTML" not in html_text
+    assert not re.search(r"<(script|link|img)[^>]+https?://", html_text, flags=re.IGNORECASE)

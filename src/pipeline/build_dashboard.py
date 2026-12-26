@@ -53,12 +53,20 @@ DASHBOARD_I18N: dict[str, dict[str, str]] = {
         "kpi_revenue_label": "Ingresos P50 (7 días)",
         "kpi_revenue_sub": "Ventas brutas proyectadas",
         "kpi_po_label": "Gasto OC Pendientes",
+        "kpi_po_batch_label": "Gasto Lote OC",
         "kpi_po_pending_word": "Órdenes Pendientes",
+        "kpi_po_zero_pending": "0 pendientes",
+        "kpi_po_approved_word": "aprobadas",
+        "kpi_po_rejected_word": "rechazadas",
         "kpi_po_rev_share": "del ingreso",
         "kpi_cash_label": "Caja Final Sem 12 (Base)",
         "kpi_cash_downside": "Pesimista",
         "kpi_gov_label": "Bloqueo de Gobernanza",
         "kpi_gov_draft": "Último borrador",
+        "gov_state_pending": "Pendiente HITL",
+        "gov_state_approved": "Aprobado vía HITL",
+        "gov_state_rejected": "Rechazado vía HITL",
+        "gov_state_decided": "Decidido vía HITL",
         "chart_fcst_title": "Pronóstico Probabilístico de Demanda 7 Días (P10 / P50 / P90)",
         "chart_fcst_delta": "Variación histórica lluvia (≥5mm) vs seco (<1mm):",
         "sku_filter_label": "Filtrar SKU:",
@@ -114,8 +122,10 @@ DASHBOARD_I18N: dict[str, dict[str, str]] = {
         "status_pending": "Pendiente",
         "status_approved": "Aprobada",
         "status_rejected": "Rechazada",
-        "status_PASS": "APROBADO",
-        "status_FAIL": "FALLIDO",
+        "status_PASS": "VÁLIDO",
+        "status_FAIL": "FALLO",
+        "unit_unit": "und",
+        "unit_kg": "kg",
         "bench_title": "Benchmark Local Ollama (7b vs 14b)",
         "bench_rec": "Recomendado",
         "bench_col_model": "Modelo",
@@ -164,12 +174,20 @@ DASHBOARD_I18N: dict[str, dict[str, str]] = {
         "kpi_revenue_label": "7-Day P50 Revenue",
         "kpi_revenue_sub": "Forecasted gross sales",
         "kpi_po_label": "Pending PO Spend",
+        "kpi_po_batch_label": "Planned PO Batch Spend",
         "kpi_po_pending_word": "Pending POs",
+        "kpi_po_zero_pending": "0 pending",
+        "kpi_po_approved_word": "approved",
+        "kpi_po_rejected_word": "rejected",
         "kpi_po_rev_share": "of revenue",
         "kpi_cash_label": "W12 Ending Cash (Base)",
         "kpi_cash_downside": "Downside",
         "kpi_gov_label": "Governance Lock",
         "kpi_gov_draft": "Latest draft",
+        "gov_state_pending": "Pending HITL",
+        "gov_state_approved": "Approved via HITL",
+        "gov_state_rejected": "Rejected via HITL",
+        "gov_state_decided": "Decided via HITL",
         "chart_fcst_title": "7-Day Probabilistic Demand Forecast (P10 / P50 / P90)",
         "chart_fcst_delta": "Historical rainy (≥5mm) vs dry (<1mm) delta:",
         "sku_filter_label": "Filter SKU:",
@@ -227,6 +245,8 @@ DASHBOARD_I18N: dict[str, dict[str, str]] = {
         "status_rejected": "Rejected",
         "status_PASS": "PASS",
         "status_FAIL": "FAIL",
+        "unit_unit": "unit",
+        "unit_kg": "kg",
         "bench_title": "Local Ollama Benchmark (7b vs 14b)",
         "bench_rec": "Recommended",
         "bench_col_model": "Model",
@@ -293,10 +313,12 @@ def _entity_svg_text(lang: str, prefix: str, entity_id: str, fallback: str) -> t
     return "", _esc(fallback)
 
 
-def _latest_pass_run(conn: duckdb.DuckDBPyConnection, prefix: str) -> tuple[str, float | None]:
+def _latest_pass_run(
+    conn: duckdb.DuckDBPyConnection, prefix: str
+) -> tuple[str, float | None, str | None]:
     row = conn.execute(
         """
-        SELECT run_id, CAST(mape_score AS DOUBLE)
+        SELECT run_id, CAST(mape_score AS DOUBLE), payload_sha256
         FROM silver.pipeline_runs
         WHERE run_id LIKE ? AND status = 'PASS'
         ORDER BY finished_at DESC LIMIT 1
@@ -305,7 +327,11 @@ def _latest_pass_run(conn: duckdb.DuckDBPyConnection, prefix: str) -> tuple[str,
     ).fetchone()
     if row is None:
         raise ValueError(f"Missing successful {prefix}-* run in silver.pipeline_runs")
-    return str(row[0]), (float(row[1]) if row[1] is not None else None)
+    return (
+        str(row[0]),
+        (float(row[1]) if row[1] is not None else None),
+        (str(row[2]) if row[2] is not None else None),
+    )
 
 
 def _load_optional_benchmark(benchmark_dir: Path) -> dict[str, Any] | None:
@@ -349,9 +375,9 @@ def _load_dashboard_data(
         raise ValueError(f"Refusing to build dashboard: tampered audit chain: {chain['errors']}")
 
     with duckdb.connect(str(duckdb_path), read_only=True) as dconn:
-        fcst_id, mape_score = _latest_pass_run(dconn, "fcst")
-        inv_id, _ = _latest_pass_run(dconn, "inv")
-        cf_id, _ = _latest_pass_run(dconn, "cf")
+        fcst_id, mape_score, _ = _latest_pass_run(dconn, "fcst")
+        inv_id, _, inv_payload_sha = _latest_pass_run(dconn, "inv")
+        cf_id, _, _ = _latest_pass_run(dconn, "cf")
 
         fcst_daily = dconn.execute(
             """
@@ -480,6 +506,15 @@ def _load_dashboard_data(
             """
         ).fetchall()
         hitl_count = int(sconn.execute("SELECT COUNT(*) FROM hitl_decisions").fetchone()[0])
+        hitl_inv_row = sconn.execute(
+            """
+            SELECT decision, payload_sha256
+            FROM hitl_decisions
+            WHERE run_id = ?
+            ORDER BY rowid DESC LIMIT 1
+            """,
+            [inv_id],
+        ).fetchone()
 
     latest_pass = next((r for r in audit_rows if r[3] == "PASS" and r[6]), None)
     latest_draft_id = str(latest_pass[0]) if latest_pass else "NONE"
@@ -610,6 +645,27 @@ def _load_dashboard_data(
         "benchmark": benchmark_data,
     }
 
+    approved_po_count = sum(1 for r in po_rows_struct if r["approval_status"] == "approved")
+    rejected_po_count = sum(1 for r in po_rows_struct if r["approval_status"] == "rejected")
+    if pending_cnt > 0:
+        gov_po_sha = po_sha
+        gov_state = "pending"
+    else:
+        gov_po_sha = (
+            str(hitl_inv_row[1])
+            if (hitl_inv_row and hitl_inv_row[1])
+            else (inv_payload_sha or po_sha)
+        )
+        raw_dec = str(hitl_inv_row[0]).lower() if (hitl_inv_row and hitl_inv_row[0]) else ""
+        if raw_dec in ("approved", "rejected"):
+            gov_state = raw_dec
+        elif approved_po_count > 0 and rejected_po_count == 0:
+            gov_state = "approved"
+        elif rejected_po_count > 0 and approved_po_count == 0:
+            gov_state = "rejected"
+        else:
+            gov_state = "decided"
+
     return {
         "fcst_id": fcst_id,
         "inv_id": inv_id,
@@ -622,9 +678,13 @@ def _load_dashboard_data(
         "rain_drop_pct": rain_drop_pct,
         "pending_po_count": pending_cnt,
         "pending_spend": pending_spend,
+        "approved_po_count": approved_po_count,
+        "rejected_po_count": rejected_po_count,
         "po_batch_count": len(po_rows_struct),
         "po_batch_spend": round(sum(r["estimated_cost"] for r in po_rows_struct), 2),
         "po_sha": po_sha,
+        "gov_po_sha": gov_po_sha,
+        "gov_state": gov_state,
         "ing_spend": ing_spend,
         "cf_series": cf_series,
         "opening_cash": round(float(fin["opening_cash_cop"]), 2),
@@ -883,7 +943,7 @@ def _render_benchmark_card(bench: dict[str, Any] | None, lang: str) -> str:
         return ""
     trs = "".join(
         f"<tr><td><code>{_esc(m['model'])}</code></td>"
-        f"<td>{_esc(m['status'])}</td>"
+        f"<td>{_entity_span(lang, 'status', str(m['status']), str(m['status']))}</td>"
         f"<td class='num'>{m['latency_ms']:,}</td>"
         f"<td class='num'><strong>{m['total_score']}</strong></td></tr>"
         for m in bench["models"]
@@ -932,11 +992,49 @@ def build_dashboard(
         data["cf_series"]["base"]
     )
     base_be = base_avg_opex / (1.0 - base_tot_cogs / base_tot_in) if base_tot_in > 0 else 0.0
-    po_pct = (
-        (data["pending_spend"] / data["total_p50_rev"] * 100.0)
-        if data["total_p50_rev"] > 0
-        else 0.0
-    )
+    if data["pending_po_count"] > 0:
+        po_pct = (
+            (data["pending_spend"] / data["total_p50_rev"] * 100.0)
+            if data["total_p50_rev"] > 0
+            else 0.0
+        )
+        po_kpi_card = (
+            f'<div class="card"><div class="label" data-i18n="kpi_po_label">'
+            f'{_esc(_t(lang, "kpi_po_label"))}</div>'
+            f'<div class="val">{_fmt_cop(data["pending_spend"])}</div>'
+            f'<div class="sub">{data["pending_po_count"]} '
+            f'<span data-i18n="kpi_po_pending_word">{_esc(_t(lang, "kpi_po_pending_word"))}</span> '
+            f'({po_pct:.2f}% <span data-i18n="kpi_po_rev_share">'
+            f'{_esc(_t(lang, "kpi_po_rev_share"))}</span>)</div></div>'
+        )
+    else:
+        batch_pct = (
+            (data["po_batch_spend"] / data["total_p50_rev"] * 100.0)
+            if data["total_p50_rev"] > 0
+            else 0.0
+        )
+        decided_parts = []
+        if data["approved_po_count"] > 0:
+            decided_parts.append(
+                f'{data["approved_po_count"]} <span data-i18n="kpi_po_approved_word">'
+                f'{_esc(_t(lang, "kpi_po_approved_word"))}</span>'
+            )
+        if data["rejected_po_count"] > 0:
+            decided_parts.append(
+                f'{data["rejected_po_count"]} <span data-i18n="kpi_po_rejected_word">'
+                f'{_esc(_t(lang, "kpi_po_rejected_word"))}</span>'
+            )
+        decided_html = " · ".join(decided_parts) if decided_parts else f'{data["po_batch_count"]}'
+        po_kpi_card = (
+            f'<div class="card"><div class="label" data-i18n="kpi_po_batch_label">'
+            f'{_esc(_t(lang, "kpi_po_batch_label"))}</div>'
+            f'<div class="val">{_fmt_cop(data["po_batch_spend"])}</div>'
+            f'<div class="sub"><span data-i18n="kpi_po_zero_pending">'
+            f'{_esc(_t(lang, "kpi_po_zero_pending"))}</span> &middot; {decided_html} '
+            f'({batch_pct:.2f}% <span data-i18n="kpi_po_rev_share">'
+            f'{_esc(_t(lang, "kpi_po_rev_share"))}</span>)</div></div>'
+        )
+    gov_state_key = f"gov_state_{data['gov_state']}"
 
     svg1 = _svg_forecast_chart(data["fcst_daily"], data["rain_drop_pct"], lang)
     svg2 = _svg_po_spend_chart(data["ing_spend"], lang)
@@ -958,7 +1056,8 @@ def build_dashboard(
     po_trs = "".join(
         f"<tr><td>{_esc(r['order_date'])}</td><td>{_esc(r['delivery_date'])}</td>"
         f"<td>{_entity_span(lang, 'ing', r['ingredient_id'], r['name_en'])}</td>"
-        f"<td class='num'>{r['shelf_life_days']}d</td><td>{_esc(r['unit'])}</td>"
+        f"<td class='num'>{r['shelf_life_days']}d</td>"
+        f"<td>{_entity_span(lang, 'unit', r['unit'], r['unit'])}</td>"
         f"<td class='num'>{r['required_kg']:.3f}</td><td class='num'>{r['safety_stock_kg']:.3f}</td>"
         f"<td class='num'>{r['suggested_buy_kg']:.3f}</td>"
         f"<td class='num'>{r['estimated_cost']:,.2f}</td>"
@@ -1025,7 +1124,8 @@ def build_dashboard(
   tr {{ break-inside: avoid; }}
   th {{ background: #f1f5f9; font-size: 11px; color: #334155; }}
   .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
-  pre {{ white-space: pre-wrap; background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px; border-radius: 6px; font-size: 11px; }}
+  pre {{ white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: auto; background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px; border-radius: 6px; font-size: 11px; }}
+  .memo-card {{ grid-column: 1 / -1; }}
   .tip-target {{ cursor: pointer; }}
   #svg-tooltip {{ position: fixed; display: none; pointer-events: none; z-index: 9999; background: #0f172a; color: #f8fafc; padding: 6px 10px; border-radius: 6px; font-size: 11px; max-width: 300px; box-shadow: 0 4px 12px rgba(15,23,42,0.25); }}
   @media print {{
@@ -1054,9 +1154,9 @@ def build_dashboard(
   <section class="kpis">
     <div class="card"><div class="label" data-i18n="kpi_demand_label">{_esc(_t(lang, "kpi_demand_label"))}</div><div class="val"><span id="kpi-demand-val">{data['total_p50_cups']:,.2f}</span> <span data-i18n="kpi_demand_unit">{_esc(_t(lang, "kpi_demand_unit"))}</span></div><div class="sub"><span data-i18n="kpi_model">{_esc(_t(lang, "kpi_model"))}</span>: {_esc(data['model_name'])} (MAPE {data['mape_pct']:.2f}%)</div></div>
     <div class="card"><div class="label" data-i18n="kpi_revenue_label">{_esc(_t(lang, "kpi_revenue_label"))}</div><div class="val">{_fmt_cop(data['total_p50_rev'])}</div><div class="sub" data-i18n="kpi_revenue_sub">{_esc(_t(lang, "kpi_revenue_sub"))}</div></div>
-    <div class="card"><div class="label" data-i18n="kpi_po_label">{_esc(_t(lang, "kpi_po_label"))}</div><div class="val">{_fmt_cop(data['pending_spend'])}</div><div class="sub">{data['pending_po_count']} <span data-i18n="kpi_po_pending_word">{_esc(_t(lang, "kpi_po_pending_word"))}</span> ({po_pct:.2f}% <span data-i18n="kpi_po_rev_share">{_esc(_t(lang, "kpi_po_rev_share"))}</span>)</div></div>
+    {po_kpi_card}
     <div class="card"><div class="label" data-i18n="kpi_cash_label">{_esc(_t(lang, "kpi_cash_label"))}</div><div class="val">{_fmt_cop(base_w12)}</div><div class="sub"><span data-i18n="kpi_cash_downside">{_esc(_t(lang, "kpi_cash_downside"))}</span>: {_fmt_cop(down_w12)}</div></div>
-    <div class="card"><div class="label" data-i18n="kpi_gov_label">{_esc(_t(lang, "kpi_gov_label"))}</div><div class="val"><code>{_esc(data['po_sha'][:12])}</code></div><div class="sub"><span data-i18n="kpi_gov_draft">{_esc(_t(lang, "kpi_gov_draft"))}</span>: {_esc(data['latest_draft_id'])}</div></div>
+    <div class="card"><div class="label" data-i18n="kpi_gov_label">{_esc(_t(lang, "kpi_gov_label"))}</div><div class="val"><code>{_esc(data['gov_po_sha'][:12])}</code></div><div class="sub"><span data-i18n="{gov_state_key}">{_esc(_t(lang, gov_state_key))}</span> &bull; <span data-i18n="kpi_gov_draft">{_esc(_t(lang, "kpi_gov_draft"))}</span>: {_esc(data['latest_draft_id'])}</div></div>
   </section>
 
   <section class="grid">
@@ -1134,7 +1234,7 @@ def build_dashboard(
       </table>
     </div>
     {bench_card_html}
-    <div class="card">
+    <div class="card memo-card">
       <h2><span data-i18n="memo_title">{_esc(_t(lang, "memo_title"))}</span> ({_esc(data['latest_draft_id'])})</h2>
       <div class="note" data-i18n="memo_disclaimer">{_esc(_t(lang, "memo_disclaimer"))}</div>
       <pre>{memo_block}</pre>
@@ -1188,6 +1288,14 @@ def build_dashboard(
     if (t) {{ showTip(t, null); }}
   }});
   document.addEventListener("focusout", hideTip);
+  window.addEventListener("scroll", hideTip, {{ passive: true }});
+  window.addEventListener("resize", hideTip, {{ passive: true }});
+  document.addEventListener("keydown", function (ev) {{
+    if (ev.key === "Escape") {{ hideTip(); }}
+  }});
+  document.addEventListener("pointerdown", function (ev) {{
+    if (!(ev.target && ev.target.closest && ev.target.closest(".tip-target"))) {{ hideTip(); }}
+  }});
 
   function renderForecastChart(skuId) {{
     const svg = document.getElementById("chart-forecast");
@@ -1330,7 +1438,7 @@ def build_dashboard(
         const cells = [
           [r.order_date, ""], [r.delivery_date, ""],
           [currentLang === "es" ? r.name_es : r.name_en, ""],
-          [r.shelf_life_days + "d", "num"], [r.unit, ""],
+          [r.shelf_life_days + "d", "num"], [I18N[currentLang]["unit_" + r.unit] || r.unit, ""],
           [r.required_kg.toFixed(3), "num"], [r.safety_stock_kg.toFixed(3), "num"],
           [r.suggested_buy_kg.toFixed(3), "num"],
           [r.estimated_cost.toLocaleString("en-US", {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}), "num"],
@@ -1365,7 +1473,7 @@ def build_dashboard(
     rows.forEach(function (r) {{
       lines.push([
         r.order_date, r.delivery_date, currentLang === "es" ? r.name_es : r.name_en,
-        r.shelf_life_days, r.unit, r.required_kg.toFixed(3), r.safety_stock_kg.toFixed(3),
+        r.shelf_life_days, dict["unit_" + r.unit] || r.unit, r.required_kg.toFixed(3), r.safety_stock_kg.toFixed(3),
         r.suggested_buy_kg.toFixed(3), r.estimated_cost.toFixed(2),
         dict["status_" + r.approval_status] || r.approval_status
       ].map(csvCell).join(","));
