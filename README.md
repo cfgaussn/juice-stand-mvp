@@ -80,6 +80,13 @@ python -m pip install -r requirements.txt
 python src/run_all.py --offline --mock-llm
 ```
 
+## Continuous Integration
+
+Every push and pull request to `main` runs the GitHub Actions workflow in `.github/workflows/ci.yml` (`ubuntu-latest`, Python `3.12`) with 3 gates:
+1. `ruff check src tests` — static lint verification.
+2. `pytest -vv` — full offline adversarial and contract test suite (Phases 0–7).
+3. Isolated E2E smoke test — generates a deterministic 150-day weather fixture under `/tmp/ci_smoke`, executes `python src/run_all.py --offline --mock-llm`, and asserts the generated `dashboard.html` contains `>= 4` inline `<svg>` charts and `0` external CDN tags.
+
 ## Phase 2 Extensibility Note
 Tools such as FastAPI, LangGraph, n8n, Docker, Prometheus, and Grafana were intentionally deferred to Phase 2 so `v1.0.0-mvp` proves the core data contracts, forecasting zero-leakage guarantees, Newsvendor optimization math, cashflow conservation, and audit governance with minimal operational complexity.
 

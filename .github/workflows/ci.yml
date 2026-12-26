@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Lint with ruff
+        run: ruff check src tests
+
+      - name: Run full offline adversarial test suite
+        run: pytest -vv
+
+      - name: Isolated offline E2E CLI smoke test
+        run: |
+          rm -rf /tmp/ci_smoke && mkdir -p /tmp/ci_smoke
+          python -c "
+          import json
+          from datetime import date, timedelta
+          from pathlib import Path
+          import numpy as np
+          end_date = date.today() - timedelta(days=5)
+          start_date = end_date - timedelta(days=149)
+          rng = np.random.default_rng(7)
+          dates = [(start_date + timedelta(days=i)).isoformat() for i in range(150)]
+          temp_max = [round(float(19.0 + 3.0 * np.sin(i / 6.0) + rng.normal(0.0, 1.2)), 2) for i in range(150)]
+          temp_min = [round(t - float(rng.uniform(7.5, 10.5)), 2) for t in temp_max]
+          precip = [round(float(rng.choice([0.0, 0.2, 0.8, 2.5, 6.5, 11.0], p=[0.3, 0.15, 0.1, 0.15, 0.18, 0.12])), 2) for _ in range(150)]
+          Path('/tmp/ci_smoke/weather.json').write_text(json.dumps({'daily': {'time': dates, 'temperature_2m_max': temp_max, 'temperature_2m_min': temp_min, 'precipitation_sum': precip}}), encoding='utf-8')
+          "
+          python src/run_all.py --offline --mock-llm \
+            --duckdb-path /tmp/ci_smoke/ci.duckdb \
+            --audit-db-path /tmp/ci_smoke/audit.sqlite \
+            --weather-cache-path /tmp/ci_smoke/weather.json \
+            --forecast-cache-path /tmp/ci_smoke/forecast_weather.json \
+            --pos-csv-path /tmp/ci_smoke/pos.csv \
+            --memo-dir /tmp/ci_smoke/memos \
+            --dashboard-path /tmp/ci_smoke/dashboard.html
+          python -c "
+          import re
+          from pathlib import Path
+          dash = Path('/tmp/ci_smoke/dashboard.html')
+          assert dash.is_file(), 'dashboard.html missing'
+          text = dash.read_text(encoding='utf-8')
+          svg_cnt = text.count('<svg ')
+          ext_tags = len(re.findall(r'<(script|link|img)[^>]+https?://', text, flags=re.IGNORECASE))
+          assert svg_cnt >= 4, f'expected >=4 SVGs, got {svg_cnt}'
+          assert ext_tags == 0, f'expected 0 external tags, got {ext_tags}'
+          print(f'CI_SMOKE_OK bytes={len(text)} svg_count={svg_cnt} ext_tags={ext_tags}')
+          "
