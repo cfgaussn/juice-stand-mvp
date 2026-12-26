@@ -28,8 +28,15 @@ flowchart LR
 | Grounded Local LLM | Live `qwen2.5-coder:7b` | `100%` numeric grounding (`PASS`, ~6.2s), SHA-256 chained in `logs/audit.sqlite` |
 | Governance & BI | HITL + Offline HTML Dashboard | `24` pending POs verified via `po_payload_sha256`; 4 inline SVG charts, zero external CDN dependencies |
 
-### Why Deterministic Grounding + HITL Are Mandatory
-During live execution, `qwen2.5-coder:7b` passed strict numeric grounding (`PASS`) with exact reconciled KPIs, yet still proposed generic prose advice (such as *"Reduce pending POs"* despite 2-day perishability and Newsvendor buffer constraints). This demonstrates concretely why deterministic numeric verification, hash-chained audit logging, and explicit Human-in-the-Loop (`hitl_cli.py`) approval must gate any mutation of operational tables.
+### Why Deterministic Grounding + HITL Are Mandatory (Prompt `v1.0` -> `v2.0` & `7b` vs `14b` Benchmark)
+During `v1.0` execution, `qwen2.5-coder:7b` passed numeric grounding (`PASS`) yet proposed generic prose advice (*"Reduce pending POs"*) that violates 2-day perishability and Newsvendor buffer constraints. Upgrading to **Prompt `v2.0`** (`src/agent/memo_agent.py`) adds read-only perishability/MOQ constraints to the grounding packet plus a fail-closed domain guardrail verifier (`validate_domain_rules`). An isolated head-to-head benchmark (`python src/agent/benchmark_models.py`, deterministic 0–100 rubric) on the Bogotá dataset shows the latency-vs-depth tradeoff:
+
+| Local Ollama Model | Prompt `v2.0` Status | Latency | Numeric | Domain | Specificity | Depth | Total Score |
+| --- | --- | ---: | --- | --- | ---: | ---: | ---: |
+| `qwen2.5-coder:7b` | `PASS` | `10.0 s` | `True` | `True` | `10 / 25` | `16 / 25` | **`76 / 100`** |
+| `qwen2.5-coder:14b` | `PASS` | `50.6 s` | `True` | `True` | `25 / 25` | `25 / 25` | **`100 / 100`** |
+
+Both models eliminate naive PO-reduction advice under `v2.0`; `14b` cites concrete top-spend ingredients (`Cup Lid Straw Pack`, `Mango Tommy`, `Lulo`) and 2-day perishables (`Blackberry`, `Spinach`, `Strawberry`) at ~5× the latency of `7b`. Deterministic verification, SHA-256 audit chaining, and explicit HITL approval (`hitl_cli.py`) still gate all operational writes.
 
 ## Quickstart
 

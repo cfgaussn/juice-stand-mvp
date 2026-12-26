@@ -25,8 +25,34 @@ DEFAULT_MEMO_DIR = REPO_ROOT / "reports" / "memos"
 DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
 
-PROMPT_VERSION = "v1.0"
+PROMPT_VERSION = "v2.0"
 GENESIS_HASH = "0" * 64
+DOMAIN_ANTI_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "naive_po_reduction",
+        re.compile(
+            r"\b(reduce|cut|lower|decrease|minimize|eliminate|fewer)\b[^.\n]{0,35}"
+            r"\b(pending\s+pos?|purchase\s+orders?|po\s+count|number\s+of\s+pos?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "moq_violation",
+        re.compile(
+            r"\b(below|under|ignore|bypass|skip|violat\w*)\b[^.\n]{0,25}"
+            r"\b(moq|minimum\s+order)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "unsafe_perishable_consolidation",
+        re.compile(
+            r"\b(consolidat\w*|combine|single\s+weekly|once\s+a\s+week|bulk\s+order)\b"
+            r"[^.\n]{0,40}\b(perishabl\w*|spinach|strawberry|blackberry|2-day|two-day)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
 VALID_RECOMMENDATIONS = frozenset({"APPROVE", "REVIEW", "HOLD"})
 REQUIRED_TOP_KEYS = (
     "executive_summary",
@@ -157,6 +183,17 @@ def build_grounding_packet(duckdb_path: Path | str) -> dict[str, Any]:
             [inv_id],
         ).fetchall()
 
+        perish_rows = conn.execute(
+            """
+            SELECT i.ingredient_name, i.shelf_life_days, COUNT(*) AS cycles
+            FROM silver.fct_planned_po AS po
+            JOIN silver.dim_ingredients AS i ON po.ingredient_id = i.ingredient_id
+            WHERE po.run_id = ? AND po.approval_status = 'pending'
+            GROUP BY i.ingredient_name, i.shelf_life_days
+            """,
+            [inv_id],
+        ).fetchall()
+
         cf_rows = conn.execute(
             """
             SELECT scenario, COUNT(*),
@@ -177,6 +214,12 @@ def build_grounding_packet(duckdb_path: Path | str) -> dict[str, Any]:
     total_rev = round(float(fcst_agg[3]), 2)
     po_pct_rev = round((po_spend / total_rev) * 100.0, 2) if total_rev > 0 else 0.0
     as_of_str = as_of_row[0].isoformat() if as_of_row and as_of_row[0] else fcst_id.removeprefix("fcst-")
+
+    min_shelf_life = min(int(r[1]) for r in perish_rows)
+    max_cycles = max(int(r[2]) for r in perish_rows)
+    two_day_perishables = sorted(
+        str(r[0]) for r in perish_rows if int(r[1]) <= 2
+    )
 
     return {
         "run_ids": {
@@ -207,6 +250,17 @@ def build_grounding_packet(duckdb_path: Path | str) -> dict[str, Any]:
                 }
                 for r in top_ings
             ],
+            "perishable_constraints": {
+                "min_shelf_life_days": min_shelf_life,
+                "max_cycles_per_ingredient": max_cycles,
+                "two_day_perishables": two_day_perishables,
+                "moq_enforced": True,
+                "structural_po_rationale": (
+                    f"{pending_cnt} pending POs are structurally split into 2-to-5 day "
+                    "perishable replenishment cycles plus supplier MOQs; reducing order "
+                    "frequency on 2-day items increases spoilage or stockout risk."
+                ),
+            },
         },
         "cashflow": {
             "weeks": int(cf_map["base"][1]),
@@ -233,24 +287,36 @@ def _expected_key_metrics(packet: dict[str, Any]) -> dict[str, float | int]:
 
 
 def build_prompt(packet: dict[str, Any]) -> str:
-    """Build strict JSON-only grounding prompt for local Ollama."""
+    """Build Prompt v2.0 strict JSON-only grounding prompt with perishability & MOQ rules."""
     metrics_json = json.dumps(_expected_key_metrics(packet), indent=2)
     packet_json = json.dumps(packet, indent=2)
+    perish = packet["inventory"]["perishable_constraints"]
+    two_day = ", ".join(perish["two_day_perishables"]) or "short-shelf-life fruits"
+    top_names = ", ".join(item["ingredient_name"] for item in packet["inventory"]["top_3_ingredients"])
     return (
-        "You are a financial and operations analyst for a Bogotá juice stand operating in COP.\n"
+        "You are a senior operations and FP&A analyst for a Bogotá juice stand operating in COP.\n"
         "Respond ONLY with a single valid JSON object (no markdown fences, no commentary) "
-        "having these exact 5 top-level keys:\n"
-        "- executive_summary: 2 to 3 concise English sentences citing ONLY exact numbers from "
+        "matching this exact schema:\n"
+        "{\n"
+        '  "executive_summary": "<2-3 concise English sentences citing ONLY numbers from GROUNDING_PACKET>",\n'
+        f'  "key_metrics": {metrics_json},\n'
+        '  "top_risks": ["<concrete risk 1>", "<concrete risk 2>", "<concrete risk 3>"],\n'
+        '  "recommended_actions": ["<domain-aware action 1>", "<domain-aware action 2>", "<domain-aware action 3>"],\n'
+        '  "approval_recommendation": "APPROVE" | "REVIEW" | "HOLD"\n'
+        "}\n\n"
+        "MANDATORY DOMAIN & GROUNDING RULES:\n"
+        "1. STRICT NUMERIC GROUNDING: Include ALL 7 numeric fields inside key_metrics verbatim "
+        "as shown above. Never invent, estimate, or compute any number not literally present in "
         "GROUNDING_PACKET.\n"
-        "- key_metrics: exact copy of EXPECTED_KEY_METRICS below as JSON numbers.\n"
-        "- top_risks: list of 2 to 4 concise strings (do NOT invent any numbers not in "
-        "GROUNDING_PACKET).\n"
-        "- recommended_actions: list of 2 to 4 concise strings (do NOT invent any numbers not in "
-        "GROUNDING_PACKET).\n"
-        '- approval_recommendation: one of "APPROVE", "REVIEW", or "HOLD".\n\n'
-        "STRICT GROUNDING RULE: Never invent, estimate, or compute any number not literally "
-        "present in GROUNDING_PACKET. Copy all numeric values verbatim.\n\n"
-        f"EXPECTED_KEY_METRICS:\n{metrics_json}\n\n"
+        "2. PERISHABILITY RULE: NEVER recommend reducing, cutting, or consolidating the number of "
+        f"pending POs. The {packet['inventory']['pending_po_count']} POs exist structurally because "
+        f"2-day perishables ({two_day}) require {perish['max_cycles_per_ingredient']} separate "
+        "replenishment cycles over 7 days to prevent spoilage and stockouts.\n"
+        "3. MOQ RULE: NEVER recommend ordering below supplier minimum order quantities (MOQ).\n"
+        "4. SPECIFICITY RULE: In top_risks and recommended_actions, reference concrete entities "
+        f"from GROUNDING_PACKET: top-spend ingredients ({top_names}), 2-day perishables "
+        f"({two_day}), forecast model ({packet['forecast']['winning_model']}) weather uncertainty, "
+        "supplier MOQ/safety-buffer execution, and 12-week downside cashflow monitoring.\n\n"
         f"GROUNDING_PACKET:\n{packet_json}\n"
     )
 
@@ -285,39 +351,46 @@ def call_ollama(
 
 
 def build_mock_llm_response(packet: dict[str, Any]) -> str:
-    """Return deterministic, strictly grounded JSON response for offline --mock-llm runs."""
+    """Return deterministic, strictly grounded v2.0 JSON response for offline --mock-llm runs."""
     fc, inv, cf = packet["forecast"], packet["inventory"], packet["cashflow"]
-    top_ing = inv["top_3_ingredients"][0]
+    top_ings = inv["top_3_ingredients"]
+    top1 = top_ings[0]
+    top2 = top_ings[1] if len(top_ings) > 1 else top1
+    perish_names = ", ".join(inv["perishable_constraints"]["two_day_perishables"])
     draft = {
         "executive_summary": (
-            f"Over the {fc['horizon_days']}-day horizon, {fc['winning_model']} forecasts "
-            f"{fc['total_p50_cups']:.2f} cups and COP {fc['total_p50_revenue_cop']:,.2f} in P50 "
-            f"revenue (MAPE {fc['mape_pct']:.2f}%). {inv['pending_po_count']} pending purchase "
-            f"orders total COP {inv['total_planned_po_spend_cop']:,.2f} "
-            f"({inv['po_spend_pct_of_revenue']:.2f}% of revenue), while 12-week ending cash "
-            f"reaches COP {cf['base_ending_cash_w12_cop']:,.2f} in base and "
-            f"COP {cf['downside_ending_cash_w12_cop']:,.2f} in downside."
+            f"{fc['winning_model']} forecasts {fc['total_p50_cups']:.2f} cups "
+            f"(COP {fc['total_p50_revenue_cop']:,.2f}, MAPE {fc['mape_pct']:.2f}%). "
+            f"{inv['pending_po_count']} POs total COP {inv['total_planned_po_spend_cop']:,.2f} "
+            f"({inv['po_spend_pct_of_revenue']:.2f}% rev); W12 cash reaches "
+            f"COP {cf['base_ending_cash_w12_cop']:,.2f} base / "
+            f"COP {cf['downside_ending_cash_w12_cop']:,.2f} downside."
         ),
         "key_metrics": _expected_key_metrics(packet),
         "top_risks": [
             (
-                f"Forecast error remains {fc['mape_pct']:.2f}% MAPE across perishable SKUs "
-                f"led by {fc['top_sku_id']} ({fc['top_sku_p50_cups']:.2f} cups)."
+                f"Weather uncertainty ({fc['winning_model']}, {fc['mape_pct']:.2f}% MAPE) "
+                f"affects {fc['top_sku_id']} ({fc['top_sku_p50_cups']:.2f} cups)."
             ),
+            f"2-day perishables ({perish_names}) face spoilage across 4 replenishment cycles.",
             (
-                f"Largest procurement concentration is {top_ing['ingredient_name']} "
-                f"({top_ing['ingredient_id']}) at COP {top_ing['total_estimated_cost']:,.2f}."
+                f"Spend concentrates in {top1['ingredient_name']} "
+                f"(COP {top1['total_estimated_cost']:,.2f}) and {top2['ingredient_name']} "
+                f"(COP {top2['total_estimated_cost']:,.2f}) with supplier MOQ buffers."
             ),
         ],
         "recommended_actions": [
             (
-                f"Review and approve the {inv['pending_po_count']} pending POs totaling "
-                f"COP {inv['total_planned_po_spend_cop']:,.2f} via hitl_cli.py."
+                f"Approve all {inv['pending_po_count']} POs via hitl_cli.py, keeping 2-day "
+                f"shelf-life cycles for {perish_names} and MOQ safety buffers."
             ),
             (
-                f"Monitor liquidity against downside 12-week ending cash of "
-                f"COP {cf['downside_ending_cash_w12_cop']:,.2f} "
-                f"({cf['downside_weeks_negative']} negative weeks)."
+                f"Confirm {top1['ingredient_name']} and {top2['ingredient_name']} deliveries "
+                f"to avoid stockouts on {fc['top_sku_id']}."
+            ),
+            (
+                f"Monitor downside cash margin (COP {cf['downside_ending_cash_w12_cop']:,.2f}, "
+                f"{cf['downside_weeks_negative']} negative weeks)."
             ),
         ],
         "approval_recommendation": "APPROVE",
@@ -339,8 +412,26 @@ def _collect_numeric_allowlist(obj: Any, acc: set[float]) -> None:
             _collect_numeric_allowlist(item, acc)
 
 
+def validate_domain_rules(parsed: dict[str, Any], packet: dict[str, Any]) -> list[str]:
+    """Check perishability and MOQ domain anti-patterns across LLM prose."""
+    _ = packet
+    combined = "\n".join(
+        [
+            str(parsed.get("executive_summary", "")),
+            *(str(x) for x in parsed.get("top_risks", [])),
+            *(str(x) for x in parsed.get("recommended_actions", [])),
+        ]
+    )
+    violations: list[str] = []
+    for rule_name, pattern in DOMAIN_ANTI_PATTERNS:
+        match = pattern.search(combined)
+        if match is not None:
+            violations.append(f"{rule_name}: matched {match.group(0)!r}")
+    return violations
+
+
 def validate_draft_grounding(raw_llm_text: str, packet: dict[str, Any]) -> dict[str, Any]:
-    """Fail-closed schema, exact KPI, and free-text anti-hallucination numeric verifier."""
+    """Fail-closed schema, exact KPI, numeric anti-hallucination, and domain verifier."""
     try:
         parsed = json.loads(raw_llm_text)
     except json.JSONDecodeError as exc:
@@ -398,6 +489,10 @@ def validate_draft_grounding(raw_llm_text: str, packet: dict[str, Any]) -> dict[
 
     if ungrounded:
         raise ValueError(f"Ungrounded numeric tokens detected in LLM prose: {ungrounded}")
+
+    domain_violations = validate_domain_rules(parsed, packet)
+    if domain_violations:
+        raise ValueError(f"Domain guardrail violations: {domain_violations}")
     return parsed
 
 
@@ -548,8 +643,9 @@ def run_memo_agent(
     ollama_model: str = DEFAULT_OLLAMA_MODEL,
     mock_llm: bool = False,
     llm_callable: Callable[[str], str] | None = None,
+    timeout: int = 120,
 ) -> dict[str, Any]:
-    """Run read-only grounded memo generation, verify numerics, and hash-chain audit."""
+    """Run read-only grounded memo generation, verify numerics & domain rules, and audit."""
     packet = build_grounding_packet(duckdb_path)
     prompt = build_prompt(packet)
     input_sha256 = sha256_hex(canonical_json({"prompt_version": PROMPT_VERSION, "packet": packet}))
@@ -562,9 +658,11 @@ def run_memo_agent(
         model_used = "injected-llm"
     elif mock_llm:
         raw_llm_text = build_mock_llm_response(packet)
-        model_used = "mock-grounded-v1"
+        model_used = "mock-grounded-v2"
     else:
-        raw_llm_text = call_ollama(prompt, base_url=ollama_base_url, model=ollama_model)
+        raw_llm_text = call_ollama(
+            prompt, base_url=ollama_base_url, model=ollama_model, timeout=timeout
+        )
         model_used = ollama_model
     latency_ms = int((time.perf_counter() - t0) * 1000)
 
@@ -622,6 +720,7 @@ def run_memo_agent(
         "prev_chain_hash": prev_hash,
         "chain_hash": chain_hash,
         "latency_ms": latency_ms,
+        "parsed_draft": parsed_draft,
     }
 
 
@@ -632,6 +731,7 @@ def main() -> None:
     parser.add_argument("--memo-dir", type=Path, default=DEFAULT_MEMO_DIR)
     parser.add_argument("--ollama-url", type=str, default=DEFAULT_OLLAMA_URL)
     parser.add_argument("--model", type=str, default=DEFAULT_OLLAMA_MODEL)
+    parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--mock-llm", action="store_true")
     args = parser.parse_args()
 
@@ -642,6 +742,7 @@ def main() -> None:
         ollama_base_url=args.ollama_url,
         ollama_model=args.model,
         mock_llm=args.mock_llm,
+        timeout=args.timeout,
     )
     print(
         f"Draft ID: {res['draft_id']} | run_id={res['run_id']} | model={res['model_name']} | "

@@ -13,4 +13,6 @@ data/raw/*.json
 data/interim/*
 reports/memos/*.md
 reports/dashboard.html
+reports/benchmarks/*.md
+reports/benchmarks/*.json
 !.gitkeep
