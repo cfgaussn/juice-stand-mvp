@@ -60,7 +60,11 @@ mamba run -n juice-stand-mvp python src/run_all.py
 mamba run -n juice-stand-mvp python src/run_all.py --offline --mock-llm
 ```
 
-Open `reports/dashboard.html` directly in any browser (100% offline, self-contained). It includes a bilingual **`ES / EN`** header toggle (defaults to Colombian Spanish `es` and switches instantly to English `en` via `textContent` with no page reload or external CDN).
+Open `reports/dashboard.html` directly in any browser (100% offline, self-contained, zero CDN links). Interactive capabilities include:
+- Bilingual **`ES / EN`** toggle (defaults to Colombian Spanish `es`, switches instantly via `textContent` with zero `innerHTML`).
+- **5 inline `<svg>` charts** with hover/focus tooltips, including the **FEFO Economic Benchmark** (Newsvendor vs Naive P50 stacked mismatch cost) and an interactive **SKU Forecast Filter** (`ALL` + all 6 SKUs).
+- Exploratory **12-Week Cashflow What-If Simulator** (demand, perishable waste, and OPEX sliders matching Cashflow v2 math with a live dashed What-If curve; read-only).
+- **Filterable PO Schedule** (delivery date, perishability tier, status) with 1-click UTF-8 BOM **CSV export**, optional local LLM benchmark card (`7b` vs `14b`), and **print-to-PDF** CSS (`@media print`).
 
 ### HITL Purchase Order Approval
 
