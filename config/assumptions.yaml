@@ -1,0 +1,184 @@
+# Standard Bogotá Juice Stand Assumptions (COP)
+location:
+  city: Bogota
+  latitude: 4.7110
+  longitude: -74.0721
+  currency: COP
+
+products:
+  - sku_id: SKU_MANGO
+    sku_name: Mango Tommy Juice
+    category: classic
+    list_price: 9000
+    is_active: true
+  - sku_id: SKU_LULO
+    sku_name: Lulo Juice
+    category: classic
+    list_price: 9500
+    is_active: true
+  - sku_id: SKU_MARACUYA
+    sku_name: Passion Fruit Juice
+    category: classic
+    list_price: 9500
+    is_active: true
+  - sku_id: SKU_MORA
+    sku_name: Blackberry Juice
+    category: classic
+    list_price: 9000
+    is_active: true
+  - sku_id: SKU_FRESA_BANANO
+    sku_name: Strawberry Banana Smoothie
+    category: classic
+    list_price: 11000
+    is_active: true
+  - sku_id: SKU_VERDE
+    sku_name: Green Functional Juice
+    category: functional
+    list_price: 12500
+    is_active: true
+
+ingredients:
+  - ingredient_id: ING_MANGO
+    ingredient_name: Mango Tommy
+    unit: kg
+    yield_factor: 0.65
+    shelf_life_days: 4
+    unit_cost: 6000
+    supplier_moq_kg: 5.0
+    lead_time_days: 1
+  - ingredient_id: ING_LULO
+    ingredient_name: Lulo
+    unit: kg
+    yield_factor: 0.60
+    shelf_life_days: 4
+    unit_cost: 7500
+    supplier_moq_kg: 4.0
+    lead_time_days: 1
+  - ingredient_id: ING_MARACUYA
+    ingredient_name: Passion Fruit
+    unit: kg
+    yield_factor: 0.45
+    shelf_life_days: 5
+    unit_cost: 7000
+    supplier_moq_kg: 4.0
+    lead_time_days: 1
+  - ingredient_id: ING_MORA
+    ingredient_name: Blackberry
+    unit: kg
+    yield_factor: 0.85
+    shelf_life_days: 2
+    unit_cost: 8000
+    supplier_moq_kg: 3.0
+    lead_time_days: 1
+  - ingredient_id: ING_FRESA
+    ingredient_name: Strawberry
+    unit: kg
+    yield_factor: 0.88
+    shelf_life_days: 2
+    unit_cost: 10000
+    supplier_moq_kg: 3.0
+    lead_time_days: 1
+  - ingredient_id: ING_BANANO
+    ingredient_name: Banana
+    unit: kg
+    yield_factor: 0.68
+    shelf_life_days: 3
+    unit_cost: 3500
+    supplier_moq_kg: 5.0
+    lead_time_days: 1
+  - ingredient_id: ING_PINA
+    ingredient_name: Pineapple
+    unit: kg
+    yield_factor: 0.55
+    shelf_life_days: 4
+    unit_cost: 4000
+    supplier_moq_kg: 5.0
+    lead_time_days: 1
+  - ingredient_id: ING_ESPINACA
+    ingredient_name: Spinach
+    unit: kg
+    yield_factor: 0.80
+    shelf_life_days: 2
+    unit_cost: 9000
+    supplier_moq_kg: 1.0
+    lead_time_days: 1
+  - ingredient_id: ING_CUP_PACK
+    ingredient_name: Cup Lid Straw Pack
+    unit: unit
+    yield_factor: 1.00
+    shelf_life_days: 365
+    unit_cost: 650
+    supplier_moq_kg: 100.0
+    lead_time_days: 3
+
+recipes_bom:
+  - sku_id: SKU_MANGO
+    ingredient_id: ING_MANGO
+    net_qty_per_cup: 0.20
+  - sku_id: SKU_MANGO
+    ingredient_id: ING_CUP_PACK
+    net_qty_per_cup: 1.00
+  - sku_id: SKU_LULO
+    ingredient_id: ING_LULO
+    net_qty_per_cup: 0.18
+  - sku_id: SKU_LULO
+    ingredient_id: ING_CUP_PACK
+    net_qty_per_cup: 1.00
+  - sku_id: SKU_MARACUYA
+    ingredient_id: ING_MARACUYA
+    net_qty_per_cup: 0.14
+  - sku_id: SKU_MARACUYA
+    ingredient_id: ING_CUP_PACK
+    net_qty_per_cup: 1.00
+  - sku_id: SKU_MORA
+    ingredient_id: ING_MORA
+    net_qty_per_cup: 0.18
+  - sku_id: SKU_MORA
+    ingredient_id: ING_CUP_PACK
+    net_qty_per_cup: 1.00
+  - sku_id: SKU_FRESA_BANANO
+    ingredient_id: ING_FRESA
+    net_qty_per_cup: 0.15
+  - sku_id: SKU_FRESA_BANANO
+    ingredient_id: ING_BANANO
+    net_qty_per_cup: 0.14
+  - sku_id: SKU_FRESA_BANANO
+    ingredient_id: ING_CUP_PACK
+    net_qty_per_cup: 1.00
+  - sku_id: SKU_VERDE
+    ingredient_id: ING_PINA
+    net_qty_per_cup: 0.16
+  - sku_id: SKU_VERDE
+    ingredient_id: ING_ESPINACA
+    net_qty_per_cup: 0.06
+  - sku_id: SKU_VERDE
+    ingredient_id: ING_MANGO
+    net_qty_per_cup: 0.10
+  - sku_id: SKU_VERDE
+    ingredient_id: ING_CUP_PACK
+    net_qty_per_cup: 1.00
+
+finance:
+  opening_cash_cop: 4000000
+  monthly_opex_cop:
+    rent: 1800000
+    staff: 2600000
+    utilities: 450000
+    misc_ops: 350000
+  payment_mix:
+    cash: 0.45
+    qr_breb: 0.30
+    nequi: 0.25
+  scenarios:
+    base:
+      demand_multiplier: 1.00
+      waste_multiplier: 1.00
+      description: Expected Bogotá baseline traffic and spoilage
+    upside:
+      demand_multiplier: 1.15
+      waste_multiplier: 0.85
+      description: Warm dry weeks and tighter prep discipline
+    downside:
+      demand_multiplier: 0.80
+      waste_multiplier: 1.25
+      description: Heavy rain weeks and elevated perishable waste

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+mamba run -n juice-stand-mvp ruff check src tests
+mamba run -n juice-stand-mvp pytest -q
