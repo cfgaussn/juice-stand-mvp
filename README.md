@@ -52,7 +52,7 @@ mamba run -n juice-stand-mvp python src/run_all.py
 mamba run -n juice-stand-mvp python src/run_all.py --offline --mock-llm
 ```
 
-Open `reports/dashboard.html` directly in any browser (100% offline, self-contained).
+Open `reports/dashboard.html` directly in any browser (100% offline, self-contained). It includes a bilingual **`ES / EN`** header toggle (defaults to Colombian Spanish `es` and switches instantly to English `en` via `textContent` with no page reload or external CDN).
 
 ### HITL Purchase Order Approval
 
