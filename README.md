@@ -1,22 +1,37 @@
-# Juice Stand MVP (Bogotá, COP)
+# Juice Stand MVP — Local-First Analytics, Optimization & Grounded LLM Stack (Bogotá, COP)
 
-A parsimonious, local-first analytics, perishable inventory optimization, and grounded LLM decision-support portfolio project modeled on a juice stand in Bogotá, Colombia (`4.7110, -74.0721`) operating in `COP`.
+A parsimonious, end-to-end portfolio project modeled on a juice stand in Bogotá, Colombia (`4.7110, -74.0721`) operating in `COP`. Built with **zero paid APIs** and only **9 Python dependencies** (`duckdb`, `pandas`, `numpy`, `scipy`, `scikit-learn`, `requests`, `pyyaml`, `pytest`, `ruff`).
 
-## Execution Sequence
+## Architecture
 
-1. **Phase 0 — Bootstrap (current):** Mamba Python 3.12 environment, DuckDB Medallion schema (`raw` / `silver` / `gold`), Bogotá/COP assumptions, idempotent DB bootstrap, audit SQLite database, and Maker-Checker workflow docs.
-2. **Phase 1A — Demand & Weather Ingestion (ORD-02):** Synthetic POS sales + Open-Meteo Bogotá weather ingestion into `raw` and validated daily facts in `silver`.
-3. **Phase 1B — Demand Forecasting (ORD-03):** Quantile demand forecasts (`p10` / `p50` / `p90`) into `silver.fct_demand_forecast`.
-4. **Phase 1C — Perishable Inventory Optimization (ORD-04):** Yield-adjusted BOM explosion and Newsvendor purchase order planning into `silver.fct_planned_po`.
-5. **Phase 1D — 12-Week Cashflow Model (ORD-05):** Weekly cashflow scenarios (`base`, `upside`, `downside`) into `silver.fct_cashflow_weekly`.
-6. **Phase 1E — Grounded Ollama Agent:** Fail-closed executive memo drafting with hash-chained audit logging in `logs/audit.sqlite`.
-7. **Phase 1F — Local BI & Packaging:** Reporting views, documentation, and final portfolio packaging.
+```mermaid
+flowchart LR
+    A["Open-Meteo + POS"] --> B["DuckDB Medallion (raw -> silver -> gold)"]
+    B --> C["Walk-Forward Forecast (P10/P50/P90)"]
+    C --> D["Newsvendor Perishable PO Optimizer"]
+    D --> E["12-Week Cashflow Scenarios"]
+    E --> F["Read-Only Grounded Ollama Agent"]
+    F --> G["SHA-256 SQLite Audit Ledger"]
+    G --> H["Fail-Closed HITL CLI"]
+    B --> I["Offline Inline SVG/HTML BI Dashboard"]
+    G --> I
+```
 
-## Why Phase 2 Tools Are Deferred
+## Verified Production Results (`as_of_date = 2026-12-20`)
 
-Tools such as Docker, FastAPI, LangGraph, n8n, Prometheus, Grafana, and Streamlit are intentionally deferred to Phase 2 so Phase 0–1 validates the core data contracts, unit economics, optimization math, and audit invariants with minimal operational overhead.
+| Layer | Key Metric | Verified Result |
+| --- | --- | --- |
+| Weather & POS Ingest | Real Bogotá history (365 days) | `-24.78%` cup drop on rainy days (`>= 5mm`) vs dry (`< 1mm`) |
+| Demand Forecast | `weather_ridge` (8-fold walk-forward) | `23.14%` MAPE (`-29.95%` vs lag-7 `33.04%`), `78.57%` OOF `[P10, P90]` coverage, `739.83` P50 cups / `COP 7,356,745` |
+| Perishable Inventory | Shelf-life Newsvendor POs | `24` POs (`COP 2,344,935.50`, `31.87%` of rev); e.g. spinach `CR = 0.9309` split into 4 two-day cycles |
+| 12-Week Cashflow | Scenarios (opening `COP 4.0M`) | Weekly breakeven `COP 1.76M`; W12 ending cash: `COP 33.39M` (downside) / `COP 51.59M` (base) / `COP 65.90M` (upside) |
+| Grounded Local LLM | Live `qwen2.5-coder:7b` | `100%` numeric grounding (`PASS`, ~6.2s), SHA-256 chained in `logs/audit.sqlite` |
+| Governance & BI | HITL + Offline HTML Dashboard | `24` pending POs verified via `po_payload_sha256`; 4 inline SVG charts, zero external CDN dependencies |
 
-## Setup & Quickstart
+### Why Deterministic Grounding + HITL Are Mandatory
+During live execution, `qwen2.5-coder:7b` passed strict numeric grounding (`PASS`) with exact reconciled KPIs, yet still proposed generic prose advice (such as *"Reduce pending POs"* despite 2-day perishability and Newsvendor buffer constraints). This demonstrates concretely why deterministic numeric verification, hash-chained audit logging, and explicit Human-in-the-Loop (`hitl_cli.py`) approval must gate any mutation of operational tables.
+
+## Quickstart
 
 ### Primary Workflow: Dedicated Mamba Environment
 
@@ -27,13 +42,29 @@ git config core.hooksPath .githooks
 chmod +x .githooks/pre-commit
 ```
 
-Initialize DuckDB and the audit SQLite database:
+### Run End-to-End Pipeline
 
 ```bash
-mamba run -n juice-stand-mvp python src/init_db.py
+# Live (Open-Meteo + local Ollama qwen2.5-coder:7b)
+mamba run -n juice-stand-mvp python src/run_all.py
+
+# Offline / CI mode (cached weather + deterministic mock LLM)
+mamba run -n juice-stand-mvp python src/run_all.py --offline --mock-llm
 ```
 
-Run lint and tests:
+Open `reports/dashboard.html` directly in any browser (100% offline, self-contained).
+
+### HITL Purchase Order Approval
+
+```bash
+# Read-only pre-flight check (chain + memo hash + live DuckDB TOCTOU lock)
+mamba run -n juice-stand-mvp python src/agent/hitl_cli.py --dry-run
+
+# Apply explicit human decision (approve | reject)
+mamba run -n juice-stand-mvp python src/agent/hitl_cli.py --draft-id <draft_id> --decision approve --reviewer <name>
+```
+
+### Lint & Tests
 
 ```bash
 mamba run -n juice-stand-mvp ruff check src tests
@@ -46,10 +77,10 @@ mamba run -n juice-stand-mvp pytest -vv
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python src/init_db.py
-ruff check src tests && pytest -vv
+python src/run_all.py --offline --mock-llm
 ```
 
-## Development Workflow
+## Phase 2 Extensibility Note
+Tools such as FastAPI, LangGraph, n8n, Docker, Prometheus, and Grafana were intentionally deferred to Phase 2 so `v1.0.0-mvp` proves the core data contracts, forecasting zero-leakage guarantees, Newsvendor optimization math, cashflow conservation, and audit governance with minimal operational complexity.
 
-See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the Dual-Speed Maker-Checker protocol and mandatory Chat-to-`agy` order rules.
+See [docs/WORKFLOW.md](docs/WORKFLOW.md) for the Dual-Speed Maker-Checker protocol and MVP delivery log.
