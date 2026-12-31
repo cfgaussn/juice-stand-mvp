@@ -97,3 +97,55 @@ def test_no_runtime_databases_memos_or_secrets_tracked() -> None:
                 break
 
     assert violations == [], f"Forbidden runtime/secret files tracked in Git: {violations}"
+
+
+PORTFOLIO_REQUIRED_PATHS = (
+    "src/init_db.py",
+    "src/ingest/load_weather.py",
+    "src/ingest/load_pos.py",
+    "src/pipeline/forecast_demand.py",
+    "src/pipeline/optimize_inventory.py",
+    "src/pipeline/simulate_fefo.py",
+    "src/pipeline/cashflow_model.py",
+    "src/pipeline/build_dashboard.py",
+    "src/agent/memo_agent.py",
+    "src/agent/hitl_cli.py",
+    "src/agent/benchmark_models.py",
+    "src/run_all.py",
+    "config/assumptions.yaml",
+    "docs/WORKFLOW.md",
+    ".github/workflows/ci.yml",
+    "LICENSE",
+)
+
+
+def test_portfolio_license_and_readme_contract() -> None:
+    """ADV-4: MIT LICENSE, reconciled README metrics/badges, and valid Repository Map paths."""
+    license_path = REPO_ROOT / "LICENSE"
+    assert license_path.is_file(), "Missing LICENSE at repository root"
+    license_text = license_path.read_text(encoding="utf-8")
+    assert "MIT License" in license_text
+    assert "Permission is hereby granted, free of charge" in license_text
+
+    readme_path = REPO_ROOT / "README.md"
+    assert readme_path.is_file(), "Missing README.md at repository root"
+    readme_text = readme_path.read_text(encoding="utf-8")
+
+    assert (
+        "https://github.com/cfgaussn/juice-stand-mvp/actions/workflows/ci.yml/badge.svg"
+        in readme_text
+    ), "Missing live CI badge URL in README.md"
+    assert "(LICENSE)" in readme_text, "Missing link to LICENSE in README.md"
+
+    for stale in ("4 inline SVG charts", "Phases 0–7", "Phases 0-7"):
+        assert stale not in readme_text, f"Stale documentation string found in README.md: {stale}"
+
+    assert "5 inline" in readme_text, "README.md must document 5 inline SVG charts"
+    assert (
+        "Phases 0–11" in readme_text or "Phases 0-11" in readme_text
+    ), "README.md must document Phases 0–11 test suite"
+
+    missing_paths = [
+        rel_path for rel_path in PORTFOLIO_REQUIRED_PATHS if not (REPO_ROOT / rel_path).is_file()
+    ]
+    assert missing_paths == [], f"Repository Map paths missing on disk: {missing_paths}"
