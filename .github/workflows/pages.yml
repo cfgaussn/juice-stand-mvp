@@ -1,0 +1,98 @@
+name: Deploy Interactive BI to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Build isolated offline interactive BI demo
+        run: |
+          rm -rf /tmp/pages_build ./_site && mkdir -p /tmp/pages_build ./_site
+          python -c "
+          import json
+          from datetime import date, timedelta
+          from pathlib import Path
+          import numpy as np
+          start_date = date(2025, 12, 21)
+          rng = np.random.default_rng(7)
+          dates = [(start_date + timedelta(days=i)).isoformat() for i in range(365)]
+          temp_max = [round(float(19.0 + 3.0 * np.sin(i / 6.0) + rng.normal(0.0, 1.2)), 2) for i in range(365)]
+          temp_min = [round(t - float(rng.uniform(7.5, 10.5)), 2) for t in temp_max]
+          precip = [round(float(rng.choice([0.0, 0.2, 0.8, 2.5, 6.5, 11.0], p=[0.3, 0.15, 0.1, 0.15, 0.18, 0.12])), 2) for _ in range(365)]
+          Path('/tmp/pages_build/weather.json').write_text(json.dumps({'daily': {'time': dates, 'temperature_2m_max': temp_max, 'temperature_2m_min': temp_min, 'precipitation_sum': precip}}), encoding='utf-8')
+          "
+          python src/run_all.py --offline --mock-llm \
+            --duckdb-path /tmp/pages_build/demo.duckdb \
+            --audit-db-path /tmp/pages_build/audit.sqlite \
+            --weather-cache-path /tmp/pages_build/weather.json \
+            --forecast-cache-path /tmp/pages_build/forecast_weather.json \
+            --pos-csv-path /tmp/pages_build/pos.csv \
+            --memo-dir /tmp/pages_build/memos \
+            --dashboard-path ./_site/index.html
+          touch ./_site/.nojekyll
+
+      - name: Verify offline BI security and rendering invariants
+        run: |
+          python -c "
+          import re
+          from pathlib import Path
+          index = Path('./_site/index.html')
+          assert index.is_file(), './_site/index.html missing'
+          text = index.read_text(encoding='utf-8')
+          assert len(text) > 20000, f'unexpectedly small index.html: {len(text)} bytes'
+          svg_cnt = text.count('<svg ')
+          script_open = text.count('<script>')
+          script_close = text.count('</script>')
+          innerhtml_cnt = text.count('innerHTML')
+          ext_tags = len(re.findall(r'<(script|link|img)[^>]+https?://', text, flags=re.IGNORECASE))
+          assert svg_cnt == 5, f'expected 5 SVGs, got {svg_cnt}'
+          assert script_open == 1 and script_close == 1, f'expected 1 script tag pair, got {script_open}/{script_close}'
+          assert innerhtml_cnt == 0, f'innerHTML detected: {innerhtml_cnt}'
+          assert ext_tags == 0, f'external CDN tags detected: {ext_tags}'
+          assert '<html lang=\"es\"' in text, 'expected default lang=\"es\"'
+          print(f'PAGES_BUILD_OK bytes={len(text)} svg_count={svg_cnt} scripts={script_open} innerhtml={innerhtml_cnt} ext_tags={ext_tags}')
+          "
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./_site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

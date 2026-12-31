@@ -1,6 +1,7 @@
 # Juice Stand MVP — Local-First Analytics, Optimization & Grounded LLM Stack
 
 [![CI](https://github.com/cfgaussn/juice-stand-mvp/actions/workflows/ci.yml/badge.svg)](https://github.com/cfgaussn/juice-stand-mvp/actions/workflows/ci.yml)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Interactive%20BI%20Dashboard-00897B?logo=githubpages&logoColor=white)](https://cfgaussn.github.io/juice-stand-mvp/)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Dependencies: 9](https://img.shields.io/badge/Dependencies-9%20(zero--bloat)-2E7D32)
 ![Offline-First BI](https://img.shields.io/badge/BI-Offline--First%20Inline%20SVG-00695C)
@@ -14,6 +15,7 @@
   - **`-29.95%` MAPE reduction** vs `lag-7` baseline (`23.14%` vs `33.04%`) using zero-leakage walk-forward Ridge regression with Bogotá weather features.
   - **`COP 377,736.45/wk` (`-56.8%`) mismatch-cost savings** vs Naive P50 ordering under Daily FEFO Monte Carlo simulation (`n_sims=500`, Common Random Numbers).
   - **`100%` numeric + domain grounding** on local `qwen2.5-coder:7b` (`76/100`, `9.81 s`) and `qwen2.5-coder:14b` (`100/100`, `50.35 s`), gated by a SHA-256 append-only SQLite audit ledger and anti-TOCTOU HITL CLI approval.
+- **Live Interactive Dashboard:** Explore the live demo at [cfgaussn.github.io/juice-stand-mvp](https://cfgaussn.github.io/juice-stand-mvp/), auto-built from `main` via `.github/workflows/pages.yml` in `--offline --mock-llm` mode (zero tracked HTML in Git, zero external CDNs; includes bilingual `ES/EN` toggle, interactive SKU filter, 5 inline SVGs, 12-week Cashflow v2 What-If simulator, and CSV export).
 
 ## System Architecture
 
@@ -82,9 +84,10 @@ Both models eliminate naive PO-reduction advice under Prompt `v2.0`; `14b` achie
 | `src/agent/benchmark_models.py` | Isolated temp-clone local Ollama benchmark (`qwen2.5-coder:7b` vs `14b`, 0–100 rubric) |
 | `src/run_all.py` | 9-stage end-to-end pipeline orchestrator (`--offline`, `--mock-llm`, path overrides) |
 | `config/assumptions.yaml` | Single source of truth for SKUs, BOM yields, shelf life, MOQs, costs, and cashflow assumptions |
-| `tests/` | Offline adversarial and contract test suite (`Phases 0–11`, 53 tests) |
+| `tests/` | Offline adversarial and contract test suite (`Phases 0–11`, 54 tests) |
 | `docs/WORKFLOW.md` | Dual-Speed Maker-Checker protocol and MVP delivery log |
 | `.github/workflows/ci.yml` | GitHub Actions workflow (`ruff`, `pytest -vv`, isolated offline E2E smoke test) |
+| `.github/workflows/pages.yml` | Automated GitHub Pages deployment for the offline interactive BI demo (`--offline --mock-llm`) |
 | `LICENSE` | MIT License (`Copyright (c) 2026 cfgaussn`) |
 
 ## Quickstart
@@ -153,6 +156,8 @@ Every push and pull request to `main` runs the GitHub Actions workflow in `.gith
 1. `ruff check src tests` — static lint verification.
 2. `pytest -vv` — full offline adversarial and contract test suite (`Phases 0–11`).
 3. Isolated E2E smoke test — generates a deterministic 150-day weather fixture, executes `python src/run_all.py --offline --mock-llm`, and asserts the generated offline `dashboard.html` contains inline `<svg>` charts and `0` external CDN tags.
+
+On pushes to `main` (or manual dispatch), `.github/workflows/pages.yml` builds the deterministic 365-day `--offline --mock-llm` dashboard into `_site/index.html`, runs fail-closed HTML security/rendering checks (`5` inline SVGs, single `<script>`, `0` `innerHTML`, `0` external CDNs, default `lang="es"`), and deploys it to [GitHub Pages](https://cfgaussn.github.io/juice-stand-mvp/) without committing generated HTML to Git.
 
 ## Roadmap (`v1.1.0` -> `v2.0`)
 

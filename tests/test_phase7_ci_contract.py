@@ -115,6 +115,7 @@ PORTFOLIO_REQUIRED_PATHS = (
     "config/assumptions.yaml",
     "docs/WORKFLOW.md",
     ".github/workflows/ci.yml",
+    ".github/workflows/pages.yml",
     "LICENSE",
 )
 
@@ -149,3 +150,65 @@ def test_portfolio_license_and_readme_contract() -> None:
         rel_path for rel_path in PORTFOLIO_REQUIRED_PATHS if not (REPO_ROOT / rel_path).is_file()
     ]
     assert missing_paths == [], f"Repository Map paths missing on disk: {missing_paths}"
+
+
+def test_github_pages_workflow_and_live_demo_contract() -> None:
+    """ADV-5: Least-privilege GitHub Pages workflow contract and README live demo link."""
+    pages_path = REPO_ROOT / ".github" / "workflows" / "pages.yml"
+    assert pages_path.is_file(), "Missing .github/workflows/pages.yml"
+
+    data = yaml.safe_load(pages_path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+
+    triggers = data.get("on", data.get(True))
+    assert isinstance(triggers, dict)
+    assert "push" in triggers and "main" in (triggers["push"].get("branches") or [])
+    assert "workflow_dispatch" in triggers
+
+    permissions = data.get("permissions")
+    assert isinstance(permissions, dict)
+    assert permissions.get("contents") == "read"
+    assert permissions.get("pages") == "write"
+    assert permissions.get("id-token") == "write"
+
+    concurrency = data.get("concurrency")
+    assert isinstance(concurrency, dict)
+    assert concurrency.get("group") == "pages"
+
+    build_job = data["jobs"]["build"]
+    assert build_job["runs-on"] == "ubuntu-latest"
+    build_steps = build_job["steps"]
+    assert any(
+        str(step.get("with", {}).get("python-version")) == "3.12"
+        for step in build_steps
+        if isinstance(step, dict)
+    )
+    build_uses = [str(step.get("uses", "")) for step in build_steps if isinstance(step, dict)]
+    assert any("actions/configure-pages" in u for u in build_uses)
+    assert any("actions/upload-pages-artifact" in u for u in build_uses)
+
+    all_build_runs = "\n".join(
+        str(step.get("run", "")) for step in build_steps if isinstance(step, dict)
+    )
+    for token in (
+        "pip install -r requirements.txt",
+        "src/run_all.py --offline --mock-llm",
+        ".nojekyll",
+        "<svg ",
+        "innerHTML",
+        "https?://",
+    ):
+        assert token in all_build_runs, f"Missing required Pages build check/token: {token}"
+
+    deploy_job = data["jobs"]["deploy"]
+    needs = deploy_job.get("needs")
+    assert needs == "build" or (isinstance(needs, list) and "build" in needs)
+    assert deploy_job["environment"]["name"] == "github-pages"
+    deploy_uses = [
+        str(step.get("uses", "")) for step in deploy_job["steps"] if isinstance(step, dict)
+    ]
+    assert any("actions/deploy-pages" in u for u in deploy_uses)
+
+    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "https://cfgaussn.github.io/juice-stand-mvp/" in readme_text
+    assert ".github/workflows/pages.yml" in readme_text
